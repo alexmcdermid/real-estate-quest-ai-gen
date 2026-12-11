@@ -21,6 +21,7 @@ export const CLAUDE_MODEL = "claude-opus-5-5";
  */
 export async function requestClaudeBatch({
   anthropicClient,
+  signal,
   systemPrompt,
   batchSchema,
   itemsPropertyName,
@@ -42,7 +43,7 @@ export async function requestClaudeBatch({
         { type: "text", text: instructionText },
       ],
     }],
-  }).finalMessage();
+  }, { signal, maxRetries: 0 }).finalMessage();
 
   return readBatchResponse(message, itemsPropertyName);
 }

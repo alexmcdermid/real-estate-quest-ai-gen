@@ -89,6 +89,30 @@ describe("content types", () => {
 });
 
 describe("generateValidItems", () => {
+  test("questions: removes matching A-D choices from examples and detects repeats in either order", async () => {
+    const first = { ...createQuestion("one"), question: "Which?\n1. Statement\n2. Another" };
+    const second = createQuestion("two");
+    const different = "Different?\nA. First\nB. Second\nC. Third\nD. Other";
+    const { client, requests } = createFakeAnthropicClient([
+      createJsonMessage({ questions: [first, second, createQuestion("new")] }),
+    ]);
+    const result = await generateValidItems({
+      contentType: "questions", chapter: 3, anthropicClient: client, requestedItemCount: 1,
+      humanItems: [
+        { ...first, question: first.question + "\nA. First\nB. Second\nC. Third\nD. Fourth" },
+        { ...second, question: second.question + "\r\nA. Fourth\nB. SECOND\nC. Third\nD. First" },
+        { ...first, question: different },
+      ],
+      liveAiItems: [], previousAiItems: [],
+    });
+    assert.deepEqual(result.acceptedItems.map((item) => item.question), [createQuestion("new").question]);
+    assert.equal(result.errors.length, 2);
+    const context = requests[0].messages[0].content[0].text;
+    for (const question of [first.question, second.question, different]) {
+      assert.ok(context.includes(JSON.stringify(question)));
+    }
+  });
+
   test("flashcards: lists the context in card order and rejects fronts from the context and from the run", async () => {
     const { client, requests } = createFakeAnthropicClient([
       createJsonMessage({ flashcards: [createFlashcard("FIDUCIARY"), createFlashcard("Dual Agency"), createFlashcard("dual agency")] }),

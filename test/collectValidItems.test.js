@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
+import Anthropic from "@anthropic-ai/sdk";
 import { collectValidItems } from "../src/collectValidItems.js";
-import { getContentTypeDefinition } from "../src/contentTypes.js";
+import { generateValidItems, getContentTypeDefinition } from "../src/contentTypes.js";
 import { normalizeForDuplicateCheck } from "../src/textChecks.js";
 
 /**
@@ -64,6 +65,45 @@ function questionTexts(questions) {
 }
 
 describe("collectValidItems", () => {
+  for (const [status, expectedRequests] of [[401, 1], [429, 3], [503, 3]]) {
+    test(`HTTP ${status} results in ${expectedRequests} total requests including SDK retries`, async () => {
+      let requests = 0;
+      const anthropicClient = new Anthropic({
+        apiKey: "offline-test",
+        fetch: async () => {
+          requests++;
+          return Response.json({ type: "error", error: { type: "test", message: "unavailable" } },
+            { status, headers: { "retry-after-ms": "1" } });
+        },
+      });
+      const result = await generateValidItems({
+        contentType: "questions", chapter: 1, requestedItemCount: 1, anthropicClient,
+        humanItems: [], liveAiItems: [], previousAiItems: [],
+      });
+      assert.equal(requests, expectedRequests);
+      assert.equal(result.errors.length, expectedRequests);
+    });
+  }
+
+  test("cancels retry backoff at the deadline and retains items from earlier attempts", async () => {
+    const controller = new AbortController();
+    let requests = 0;
+    const result = await collectValidItems({
+      signal: controller.signal,
+      requestedItemCount: 2,
+      itemName: "question",
+      validate: createValidate("questions"),
+      requestBatch: async () => {
+        if (++requests === 1) return createBatch([createQuestion("valid")]);
+        setImmediate(() => controller.abort());
+        throw Object.assign(new Error("Transient"), { status: 503 });
+      },
+    });
+    assert.equal(requests, 2);
+    assert.equal(result.acceptedItems.length, 1);
+    assert.match(result.errors.at(-1), /deadline exceeded/);
+  });
+
   test("stops once the requested count is complete", async () => {
     const { requestBatch, calls } = createRequestBatch([createBatch([createQuestion("a"), createQuestion("b")])]);
     const collected = await collectQuestions({ requestedItemCount: 2, requestBatch });
@@ -107,14 +147,14 @@ describe("collectValidItems", () => {
     assert.equal(collected.outputTokens, 1500);
     assert.deepEqual(collected.errors, [
       "attempt 1: received 3 of 4 requested questions",
-      "attempt 1: question 2: Explanation must start with \"Correct Answer: 2\"",
+      "attempt 1: question 2: Expected \"Correct Answer: 2\", a blank line and an explanation",
       "attempt 2: received 1 of 2 requested questions",
     ]);
   });
 
   test("records validation, response and request errors per attempt, and stops after maxAttempts", async () => {
     const { requestBatch, calls } = createRequestBatch([
-      new Error("529 overloaded_error"),
+      Object.assign(new Error("529 overloaded_error"), { status: 529, headers: new Headers({ "retry-after-ms": "1" }) }),
       createBatch([], { error: "Claude declined the request (category: none)" }),
       createBatch([{ ...createQuestion("dup") }, { ...createQuestion("x"), choices: ["A", "a", "B", "C"] }]),
     ]);

@@ -2,6 +2,10 @@
 export const DEFAULT_ITEMS_PER_RUN = 1;
 export const MAX_ITEMS_PER_RUN = 10;
 
+export const FUNCTION_TIMEOUT_SECONDS = 1800;
+// Leave a minute for the final Firestore transaction and cleanup.
+export const GENERATION_BUDGET_MS = (FUNCTION_TIMEOUT_SECONDS - 60) * 1000;
+
 /**
  * True for an integer item (question or flashcard) count from 1 to MAX_ITEMS_PER_RUN.
  */

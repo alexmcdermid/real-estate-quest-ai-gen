@@ -2,7 +2,7 @@ import Anthropic from "@anthropic-ai/sdk";
 import { HttpsError, onCall } from "firebase-functions/v2/https";
 import { defineSecret } from "firebase-functions/params";
 import { onSchedule } from "firebase-functions/v2/scheduler";
-import { MAX_ITEMS_PER_RUN, isValidItemCount } from "./aiSettings.js";
+import { FUNCTION_TIMEOUT_SECONDS, GENERATION_BUDGET_MS, MAX_ITEMS_PER_RUN, isValidItemCount } from "./aiSettings.js";
 import { TOTAL_CHAPTERS, isValidChapterNumber } from "./chapters.js";
 import { CONTENT_TYPES } from "./contentTypes.js";
 import { MANUAL_RUNS_PER_DAY_LIMIT, runGeneration } from "./runGeneration.js";
@@ -18,23 +18,23 @@ export const generateAiContent = onSchedule(
     region: "us-west1",
     serviceAccount: AI_GEN_SERVICE_ACCOUNT_EMAIL,
     secrets: [anthropicApiKey],
-    // A 10-question run at high effort can take longer than 9 minutes. 1800 s is the most the Firebase CLI allows a
-    // scheduled function (Cloud Scheduler's maximum attempt deadline), and both runs share it. Each run's
-    // locks/generation TTL outlives the function.
-    timeoutSeconds: 1800,
+    timeoutSeconds: FUNCTION_TIMEOUT_SECONDS,
     memory: "512MiB",
     retryCount: 0,
   },
-  async () => {
+  async (scheduledEvent) => {
+    const deadline = Date.now() + GENERATION_BUDGET_MS;
     const anthropicClient = new Anthropic({ apiKey: anthropicApiKey.value() });
-    // One date for both runs, so both get this week's chapter.
-    const now = new Date();
     let firstUnrecordedError = null;
     // The questions run, then the flashcards run: each takes locks/generation and records its own run.
     for (const contentType of CONTENT_TYPES) {
       const label = `Weekly generation of AI ${contentType}`;
       try {
-        logOutcome(label, await runGeneration({ trigger: "scheduled", contentType, anthropicClient, now }));
+        // Each type gets at most half the budget, including its context reads and retries.
+        const remainingMs = deadline - Date.now();
+        if (remainingMs <= 0) throw new Error("Weekly generation deadline exceeded");
+        const signal = AbortSignal.timeout(Math.min(remainingMs, GENERATION_BUDGET_MS / CONTENT_TYPES.length));
+        logOutcome(label, await runGeneration({ trigger: "scheduled", contentType, anthropicClient, scheduledEvent, signal }));
       } catch (error) {
         if (error.generationRunId) {
           // Already recorded on the run doc. Rethrowing wouldn't help: there are no Scheduler retries.
@@ -56,7 +56,7 @@ export const generateAiContentNow = onCall(
     enforceAppCheck: true,
     serviceAccount: AI_GEN_SERVICE_ACCOUNT_EMAIL,
     secrets: [anthropicApiKey],
-    timeoutSeconds: 1800, // Same as generateAiContent
+    timeoutSeconds: FUNCTION_TIMEOUT_SECONDS,
     memory: "512MiB",
   },
   async (request) => {

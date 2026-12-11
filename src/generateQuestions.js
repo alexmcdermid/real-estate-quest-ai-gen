@@ -67,6 +67,7 @@ EXPLANATION FORMAT RULES — follow exactly, for every question:
  */
 export async function requestQuestionBatch({
   anthropicClient,
+  signal,
   chapter,
   chapterName,
   manualChapters = [],
@@ -78,6 +79,7 @@ export async function requestQuestionBatch({
 }) {
   return requestClaudeBatch({
     anthropicClient,
+    signal,
     systemPrompt: QUESTION_SYSTEM_PROMPT,
     batchSchema: QUESTION_BATCH_SCHEMA,
     itemsPropertyName: "questions",

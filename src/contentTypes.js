@@ -6,7 +6,7 @@ import { validateGeneratedFlashcard } from "./flashcardValidation.js";
 import { requestFlashcardBatch } from "./generateFlashcards.js";
 import { requestQuestionBatch } from "./generateQuestions.js";
 import { COURSE_GLOSSARY_TERMS } from "./glossaryTerms.js";
-import { validateGeneratedQuestion } from "./questionValidation.js";
+import { getQuestionStem, validateGeneratedQuestion } from "./questionValidation.js";
 import { normalizeForDuplicateCheck } from "./textChecks.js";
 
 const contentTypeDefinitions = {
@@ -21,6 +21,7 @@ const contentTypeDefinitions = {
     duplicateCheckCoversEveryChapter: false,
     requestBatch: (batchRequest) => requestQuestionBatch({
       anthropicClient: batchRequest.anthropicClient,
+      signal: batchRequest.signal,
       chapter: batchRequest.chapter,
       chapterName: batchRequest.chapterName,
       manualChapters: batchRequest.manualChapters,
@@ -48,6 +49,7 @@ const contentTypeDefinitions = {
     duplicateCheckCoversEveryChapter: true,
     requestBatch: (batchRequest) => requestFlashcardBatch({
       anthropicClient: batchRequest.anthropicClient,
+      signal: batchRequest.signal,
       chapter: batchRequest.chapter,
       chapterName: batchRequest.chapterName,
       manualChapters: batchRequest.manualChapters,
@@ -73,7 +75,7 @@ export const CONTENT_TYPES = Object.keys(contentTypeDefinitions);
  *
  * @param {string} contentType - "questions" or "flashcards"
  * @return {object} itemName (singular, for messages), perRunSettingName (in the AI settings), humanCollectionName and
- *   liveAiCollectionName (in the (default) database), pendingCollectionName (in the ai database), itemNumberFieldName,
+ *   liveAiCollectionName (in the (default) database), pendingCollectionName (in the ai-review database), itemNumberFieldName,
  *   duplicateCheckFieldName (the text a new item must not repeat), duplicateCheckCoversEveryChapter (whether that
  *   text must not repeat any chapter's item, or only the chapter's), requestBatch and validate
  */
@@ -96,6 +98,7 @@ export function getContentTypeDefinition(contentType) {
 export function generateValidItems({
   contentType,
   anthropicClient,
+  signal,
   chapter,
   humanItems,
   liveAiItems,
@@ -106,6 +109,13 @@ export function generateValidItems({
   const definition = getContentTypeDefinition(contentType);
   if (definition.duplicateCheckCoversEveryChapter && !Array.isArray(everyChapterItems)) {
     throw new Error(`everyChapterItems must be an array for ${contentType}, got ${everyChapterItems}`);
+  }
+  if (contentType === "questions") {
+    // Use the same stem for prompt examples and duplicate checks, including previously generated questions.
+    const withStem = (item) => ({ ...item, question: getQuestionStem(item.question, item.choices) });
+    humanItems = humanItems.map(withStem);
+    liveAiItems = liveAiItems.map(withStem);
+    previousAiItems = previousAiItems.map(withStem);
   }
   const sortedHumanItems = sortByItemNumber(humanItems, definition.itemNumberFieldName);
   const sortedLiveAiItems = sortByItemNumber(liveAiItems, definition.itemNumberFieldName);
@@ -121,10 +131,12 @@ export function generateValidItems({
   const manualChapters = getManualChapters(chapter);
 
   return collectValidItems({
+    signal,
     requestedItemCount,
     itemName: definition.itemName,
     requestBatch: ({ itemCount, acceptedItems }) => definition.requestBatch({
       anthropicClient,
+      signal,
       chapter,
       chapterName,
       manualChapters,

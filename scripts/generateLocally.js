@@ -5,15 +5,20 @@ import { aiDb, defaultDb } from "../src/firestore.js";
 import { runGeneration } from "../src/runGeneration.js";
 
 try {
+  const { CHAPTER_OVERRIDE, ITEM_COUNT, CONTENT_TYPE, DRY_RUN } = process.env;
+  const dryRun = (DRY_RUN ?? "false").toLowerCase();
+  if (!["true", "false"].includes(dryRun)) throw new Error("DRY_RUN must be true or false");
+  // Pass invalid numbers through to runGeneration's validation instead of defaulting on zero or NaN.
   const outcome = await runGeneration({
     trigger: "local",
-    contentType: process.env.CONTENT_TYPE || "questions",
-    chapterOverride: Number(process.env.CHAPTER_OVERRIDE) || undefined,
-    itemCountOverride: Number(process.env.ITEM_COUNT) || undefined,
-    dryRun: process.env.DRY_RUN === "true",
+    contentType: CONTENT_TYPE ?? "questions",
+    chapterOverride: CHAPTER_OVERRIDE === undefined ? undefined : Number(CHAPTER_OVERRIDE),
+    itemCountOverride: ITEM_COUNT === undefined ? undefined : Number(ITEM_COUNT),
+    dryRun: dryRun === "true",
     anthropicClient: new Anthropic(),
   });
   console.log(JSON.stringify(outcome, null, 2));
+  if (outcome.status !== "succeeded") process.exitCode = 1;
 } catch (error) {
   console.error(error);
   process.exitCode = 1;

@@ -1,22 +1,20 @@
-import { randomUUID } from "node:crypto";
-import { MAX_ITEMS_PER_RUN, isValidItemCount, normalizeAiSettings } from "./aiSettings.js";
+import { createHash, randomUUID } from "node:crypto";
+import { FUNCTION_TIMEOUT_SECONDS, GENERATION_BUDGET_MS, MAX_ITEMS_PER_RUN, isValidItemCount, normalizeAiSettings } from "./aiSettings.js";
 import { pickChapterForDate } from "./chapterRotation.js";
 import { TOTAL_CHAPTERS, isValidChapterNumber } from "./chapters.js";
 import { generateValidItems, getContentTypeDefinition } from "./contentTypes.js";
-import { FieldValue, Timestamp, aiDb, defaultDb } from "./firestore.js";
+import { FieldValue, GrpcStatus, Timestamp, aiDb, defaultDb } from "./firestore.js";
 
 // Across both content types: each Generate now is one run.
 export const MANUAL_RUNS_PER_DAY_LIMIT = 10;
 const GENERATION_TRIGGERS = ["scheduled", "manual", "local"];
-// Matches the functions' 1800 s timeout (src/index.js). A function takes the lock after it starts, so the lock
-// outlives the function.
-const GENERATION_LOCK_TTL_MS = 30 * 60 * 1000;
+const GENERATION_LOCK_TTL_MS = FUNCTION_TIMEOUT_SECONDS * 1000;
 const MAX_RECORDED_ERRORS = 20;
 const MAX_RECORDED_ERROR_LENGTH = 500;
 const ONE_DAY_MS = 24 * 60 * 60 * 1000;
 
 /**
- * Generates questions or flashcards for one chapter and records the run in the ai database's generationRuns
+ * Generates questions or flashcards for one chapter and records the run in the ai-review database's generationRuns
  * collection. Shared by the weekly schedule, the Generate now callable and the local script.
  *
  * Outcomes that create no run doc: {status: "skipped" | "already_running" | "daily_limit_reached", reason}.
@@ -34,9 +32,14 @@ export async function runGeneration({
   dryRun = false,
   requestedBy = null,
   anthropicClient,
-  now = new Date(),
+  scheduledEvent,
+  signal = AbortSignal.timeout(GENERATION_BUDGET_MS),
 }) {
   if (!GENERATION_TRIGGERS.includes(trigger)) throw new Error(`Unknown generation trigger: ${trigger}`);
+  const now = trigger === "scheduled" ? new Date(scheduledEvent?.scheduleTime) : new Date();
+  if (trigger === "scheduled" && (!scheduledEvent?.scheduleTime || !Number.isFinite(now.getTime()))) {
+    throw new Error("Scheduled generation requires a valid scheduleTime");
+  }
   const { perRunSettingName } = getContentTypeDefinition(contentType); // throws for an unknown content type
   if (chapterOverride != null && !isValidChapterNumber(chapterOverride)) {
     throw new Error(`chapterOverride must be an integer from 1 to ${TOTAL_CHAPTERS}, got ${chapterOverride}`);
@@ -69,27 +72,40 @@ export async function runGeneration({
     const chapter = chapterOverride ?? pickChapterForDate(now);
     const requestedItemCount = itemCountOverride ?? settings[perRunSettingName];
 
-    const runRef = aiDb.collection("generationRuns").doc();
-    await runRef.set({
-      trigger,
-      contentType,
-      chapter,
-      requestedItemCount,
-      generatedItemCount: 0,
-      status: "running",
-      errors: [],
-      dryRun,
-      requestedBy,
-      startedAt: FieldValue.serverTimestamp(),
-      finishedAt: null,
-      model: null,
-      inputTokens: 0,
-      outputTokens: 0,
-    });
+    // Scheduler can deliver the same event again, even after the previous invocation released its lock.
+    const runs = aiDb.collection("generationRuns");
+    const runRef = trigger === "scheduled" ?
+      runs.doc(createHash("sha256").update(JSON.stringify([scheduledEvent.jobName, now, contentType])).digest("hex")) :
+      runs.doc();
+    try {
+      await runRef.create({
+        trigger,
+        contentType,
+        chapter,
+        requestedItemCount,
+        generatedItemCount: 0,
+        status: "running",
+        errors: [],
+        dryRun,
+        requestedBy,
+        startedAt: FieldValue.serverTimestamp(),
+        finishedAt: null,
+        model: null,
+        inputTokens: 0,
+        outputTokens: 0,
+      });
+    } catch (error) {
+      if (trigger === "scheduled" && error.code === GrpcStatus.ALREADY_EXISTS) {
+        return { status: "skipped", reason: "This scheduled run was already recorded" };
+      }
+      throw error;
+    }
 
     try {
       return await generateAndRecord({
         runRef,
+        lockToken,
+        signal,
         trigger,
         contentType,
         chapter,
@@ -110,10 +126,12 @@ export async function runGeneration({
 
 /**
  * Reads the chapter context, collects valid items from Claude, then writes the pending documents (unless it's a dry
- * run) and the finished run doc in one batch.
+ * run) and the finished run doc in one transaction while we still own the lock.
  */
 async function generateAndRecord({
   runRef,
+  lockToken,
+  signal,
   trigger,
   contentType,
   chapter,
@@ -136,6 +154,7 @@ async function generateAndRecord({
   const collected = await generateValidItems({
     contentType,
     anthropicClient,
+    signal,
     chapter,
     humanItems: humanItemsSnapshot.docs.map((doc) => doc.data()),
     liveAiItems: liveAiItemsSnapshot.docs.map((doc) => doc.data()),
@@ -150,37 +169,42 @@ async function generateAndRecord({
     .slice(0, MAX_RECORDED_ERRORS)
     .map((errorMessage) => errorMessage.slice(0, MAX_RECORDED_ERROR_LENGTH));
 
-  const writeBatch = aiDb.batch();
-  // generatedFields: question, choices, correctChoice, explanation, or front, back, tags, difficulty, as validated.
-  const items = collected.acceptedItems.map(({ model, ...generatedFields }) => {
-    let pendingDocumentId = null;
-    if (!dryRun) {
-      const pendingDocumentRef = aiDb.collection(definition.pendingCollectionName).doc();
-      writeBatch.set(pendingDocumentRef, {
-        chapter,
-        ...generatedFields,
-        status: "pending",
-        aiGenerated: true,
-        generatedAt: FieldValue.serverTimestamp(),
-        generationRunId: runRef.id,
-        trigger,
-        requestedBy,
-        model,
-      });
-      pendingDocumentId = pendingDocumentRef.id;
+  const items = await aiDb.runTransaction(async (transaction) => {
+    const lock = await transaction.get(aiDb.doc("locks/generation"));
+    if (!lock.exists || lock.get("lockToken") !== lockToken || lock.get("expiresAt").toMillis() <= Date.now()) {
+      throw new Error("Generation lock expired or changed owners before the run could be saved");
     }
-    return { chapter, ...generatedFields, pendingDocumentId };
+    // generatedFields: question, choices, correctChoice, explanation, or front, back, tags, difficulty, as validated.
+    const recordedItems = collected.acceptedItems.map(({ model, ...generatedFields }) => {
+      let pendingDocumentId = null;
+      if (!dryRun) {
+        const pendingDocumentRef = aiDb.collection(definition.pendingCollectionName).doc();
+        transaction.set(pendingDocumentRef, {
+          chapter,
+          ...generatedFields,
+          status: "pending",
+          aiGenerated: true,
+          generatedAt: FieldValue.serverTimestamp(),
+          generationRunId: runRef.id,
+          trigger,
+          requestedBy,
+          model,
+        });
+        pendingDocumentId = pendingDocumentRef.id;
+      }
+      return { chapter, ...generatedFields, pendingDocumentId };
+    });
+    transaction.update(runRef, {
+      generatedItemCount,
+      status,
+      errors,
+      finishedAt: FieldValue.serverTimestamp(),
+      model: collected.model,
+      inputTokens: collected.inputTokens,
+      outputTokens: collected.outputTokens,
+    });
+    return recordedItems;
   });
-  writeBatch.update(runRef, {
-    generatedItemCount,
-    status,
-    errors,
-    finishedAt: FieldValue.serverTimestamp(),
-    model: collected.model,
-    inputTokens: collected.inputTokens,
-    outputTokens: collected.outputTokens,
-  });
-  await writeBatch.commit();
 
   return {
     runId: runRef.id,
@@ -232,7 +256,7 @@ async function countManualRunsSince(windowStart) {
 }
 
 /**
- * Takes locks/generation in the ai database unless an unexpired holder has it. Returns the lock token, or null when
+ * Takes locks/generation in the ai-review database unless an unexpired holder has it. Returns the lock token, or null when
  * another run holds the lock.
  */
 async function acquireGenerationLock(owner) {

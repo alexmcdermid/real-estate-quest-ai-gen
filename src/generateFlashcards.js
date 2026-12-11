@@ -53,6 +53,7 @@ Every flashcard follows these rules:
  */
 export async function requestFlashcardBatch({
   anthropicClient,
+  signal,
   chapter,
   chapterName,
   manualChapters = [],
@@ -65,6 +66,7 @@ export async function requestFlashcardBatch({
 }) {
   return requestClaudeBatch({
     anthropicClient,
+    signal,
     systemPrompt: FLASHCARD_SYSTEM_PROMPT,
     batchSchema: FLASHCARD_BATCH_SCHEMA,
     itemsPropertyName: "flashcards",

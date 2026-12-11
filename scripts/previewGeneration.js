@@ -6,7 +6,7 @@ import Anthropic from "@anthropic-ai/sdk";
 import { randomUUID } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { MAX_ITEMS_PER_RUN, isValidItemCount } from "../src/aiSettings.js";
+import { GENERATION_BUDGET_MS, MAX_ITEMS_PER_RUN, isValidItemCount } from "../src/aiSettings.js";
 import { pickChapterForDate } from "../src/chapterRotation.js";
 import { TOTAL_CHAPTERS, getChapterName, isValidChapterNumber } from "../src/chapters.js";
 import { CONTENT_TYPES, generateValidItems } from "../src/contentTypes.js";
@@ -82,6 +82,7 @@ const { chapterHumanItems, everyChapterHumanItems } = await previewFormat.readHu
 const collected = await generateValidItems({
   contentType,
   anthropicClient: new Anthropic(),
+  signal: AbortSignal.timeout(GENERATION_BUDGET_MS),
   chapter,
   humanItems: chapterHumanItems,
   liveAiItems: [],

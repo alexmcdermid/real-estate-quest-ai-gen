@@ -27,7 +27,7 @@
     }
   ],
   "firestore": {
-    "database": "ai",
+    "database": "ai-review",
     "rules": "firestore.ai.rules"
   }
 }

@@ -2,8 +2,8 @@
 # One-time access setup for the ai-gen functions codebase. Safe to re-run: it skips what already exists, and
 # re-applying a grant that's already there changes nothing.
 #
-# Creates the ai Firestore database and the ai-gen service account, and grants that account:
-#   - roles/datastore.user on the ai database only (read and write)
+# Creates the ai-review Firestore database and the ai-gen service account, and grants that account:
+#   - roles/datastore.user on the ai-review database only (read and write)
 #   - roles/datastore.viewer on the (default) database only (read only)
 #   - roles/secretmanager.secretAccessor on the ANTHROPIC_API_KEY secret only
 #
@@ -14,7 +14,7 @@ set -euo pipefail
 
 PROJECT_ID="${PROJECT_ID:-real-estate-quest}"
 DEPLOYER_MEMBER="${DEPLOYER_MEMBER:-}"
-AI_DATABASE_ID="ai"
+AI_DATABASE_ID="ai-review"
 SERVICE_ACCOUNT_NAME="ai-gen"
 SERVICE_ACCOUNT_EMAIL="${SERVICE_ACCOUNT_NAME}@${PROJECT_ID}.iam.gserviceaccount.com"
 SERVICE_ACCOUNT_MEMBER="serviceAccount:${SERVICE_ACCOUNT_EMAIL}"
@@ -22,7 +22,7 @@ ANTHROPIC_SECRET_NAME="ANTHROPIC_API_KEY"
 AI_DATABASE_RESOURCE_NAME="projects/${PROJECT_ID}/databases/${AI_DATABASE_ID}"
 DEFAULT_DATABASE_RESOURCE_NAME="projects/${PROJECT_ID}/databases/(default)"
 # Fixed titles keep re-runs idempotent: a binding is only a duplicate when its whole condition matches.
-AI_DATABASE_CONDITION_TITLE="ai-gen read and write on the ai database"
+AI_DATABASE_CONDITION_TITLE="ai-gen read and write on the ai-review database"
 DEFAULT_DATABASE_CONDITION_TITLE="ai-gen read only on the default database"
 
 if ! command -v gcloud >/dev/null 2>&1; then

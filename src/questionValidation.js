@@ -7,6 +7,18 @@ export const QUESTION_MAX_LENGTH = 4000;
 export const CHOICE_MAX_LENGTH = 1000;
 export const EXPLANATION_MAX_LENGTH = 8000;
 
+// Some source questions repeat the choices as trailing A.–D. lines, sometimes in a different order.
+// Keep numbered statements and any list that isn't an exact copy of the four supplied choices.
+export function getQuestionStem(question, choices) {
+  if (typeof question !== "string" || !Array.isArray(choices) || choices.length !== CHOICE_COUNT) return question;
+  const [stem, ...lines] = question.split(/\n[ \t]*(?=[A-D]\.\s)/);
+  if (lines.map((line) => line[0]).join("") !== "ABCD") return question;
+  if (!choices.every((choice) => typeof choice === "string")) return question;
+  const listed = lines.map((line) => normalizeForDuplicateCheck(line.slice(2))).sort();
+  const expected = choices.map(normalizeForDuplicateCheck).sort();
+  return listed.every((choice, index) => choice === expected[index]) ? stem.trimEnd() : question;
+}
+
 /**
  * Validates one generated question. Values are trimmed first, and the trimmed values are returned.
  *
@@ -22,7 +34,8 @@ export function validateGeneratedQuestion(candidate, { existingQuestionTexts }) 
 
   const errors = [];
 
-  const question = typeof candidate.question === "string" ? candidate.question.trim() : "";
+  const stem = getQuestionStem(candidate.question, candidate.choices);
+  const question = typeof stem === "string" ? stem.trim() : "";
   if (!question) {
     errors.push("Question must be non-empty text");
   } else if (question.length > QUESTION_MAX_LENGTH) {
@@ -52,7 +65,7 @@ export function validateGeneratedQuestion(candidate, { existingQuestionTexts }) 
   const correctChoiceIsValid = Number.isInteger(correctChoice) && correctChoice >= 0 && correctChoice < CHOICE_COUNT;
   if (!correctChoiceIsValid) errors.push(`Correct choice must be an integer from 0 to ${CHOICE_COUNT - 1}`);
 
-  const explanation = typeof candidate.explanation === "string" ? candidate.explanation.trim() : "";
+  const explanation = typeof candidate.explanation === "string" ? candidate.explanation.trim().replace(/\r\n/g, "\n") : "";
   if (!explanation) {
     errors.push("Explanation must be non-empty text");
   } else {
@@ -60,8 +73,8 @@ export function validateGeneratedQuestion(candidate, { existingQuestionTexts }) 
       errors.push(`Explanation must be at most ${EXPLANATION_MAX_LENGTH} characters`);
     }
     const expectedExplanationStart = `Correct Answer: ${correctChoice + 1}`;
-    if (correctChoiceIsValid && !explanation.startsWith(expectedExplanationStart)) {
-      errors.push(`Explanation must start with "${expectedExplanationStart}"`);
+    if (correctChoiceIsValid && !explanation.startsWith(expectedExplanationStart + "\n\n")) {
+      errors.push(`Expected "${expectedExplanationStart}", a blank line and an explanation`);
     }
   }
 

@@ -2,7 +2,7 @@
 # Checks the ai-gen access boundary after scripts/setup-ai-gen-access.sh, by calling the Firestore REST API as the
 # ai-gen service account:
 #   1. a write to the (default) database is refused (HTTP 403)
-#   2. a write to the ai database works (HTTP 200), and the test document is deleted again
+#   2. a write to the ai-review database works (HTTP 200), and the test document is deleted again
 #   3. a read from the (default) database works (HTTP 200, or 404 while metadata/aiContent doesn't exist)
 #
 # Impersonating ai-gen needs roles/iam.serviceAccountTokenCreator on the service account for whoever runs this:
@@ -56,19 +56,19 @@ else
   fi
 fi
 
-echo "Check 2: writing and deleting a test document in ai..."
+echo "Check 2: writing and deleting a test document in ai-review..."
 ai_write_status="$(firestore_request POST \
-  "${FIRESTORE_DATABASES_URL}/ai/documents/${CHECK_COLLECTION}?documentId=${CHECK_DOCUMENT_ID}" "${CHECK_DOCUMENT_BODY}")"
+  "${FIRESTORE_DATABASES_URL}/ai-review/documents/${CHECK_COLLECTION}?documentId=${CHECK_DOCUMENT_ID}" "${CHECK_DOCUMENT_BODY}")"
 if [[ "${ai_write_status}" == "200" ]]; then
   ai_delete_status="$(firestore_request DELETE \
-    "${FIRESTORE_DATABASES_URL}/ai/documents/${CHECK_COLLECTION}/${CHECK_DOCUMENT_ID}")"
+    "${FIRESTORE_DATABASES_URL}/ai-review/documents/${CHECK_COLLECTION}/${CHECK_DOCUMENT_ID}")"
   if [[ "${ai_delete_status}" == "200" ]]; then
-    report PASS "the write to ai and the delete worked (HTTP 200)"
+    report PASS "the write to ai-review and the delete worked (HTTP 200)"
   else
-    report FAIL "the delete in ai returned HTTP ${ai_delete_status}, expected 200"
+    report FAIL "the delete in ai-review returned HTTP ${ai_delete_status}, expected 200"
   fi
 else
-  report FAIL "the write to ai returned HTTP ${ai_write_status}, expected 200"
+  report FAIL "the write to ai-review returned HTTP ${ai_write_status}, expected 200"
 fi
 
 echo "Check 3: reading metadata/aiContent from (default)..."
